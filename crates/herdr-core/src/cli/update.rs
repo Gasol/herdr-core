@@ -85,6 +85,7 @@ pub(super) fn refuse_managed(dest: &std::path::Path) -> Result<(), RpcError> {
         "homebrew" => "brew upgrade herdr-core",
         "nix" => "update it in your Nix configuration",
         "mise" => "mise upgrade herdr-core",
+        "pkg" => "pkg upgrade herdr-core",
         _ => {
             return Err(RpcError::new(
                 "refused",
