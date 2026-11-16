@@ -72,6 +72,30 @@ fn find_installed_other_than(paths: &Paths, exclude: &std::path::Path) -> Option
     None
 }
 
+pub(super) fn this_exe() -> Result<std::path::PathBuf, RpcError> {
+    std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| RpcError::internal(e.to_string()))
+}
+
+/// An hc that a package manager installed is updated by that manager. Checked
+/// before downloading too: a machine with no release build would otherwise
+/// hear "no build" instead of how to update.
+pub(super) fn refuse_managed(dest: &std::path::Path) -> Result<(), RpcError> {
+    let Some(manager) = client::installed_by_path(dest) else { return Ok(()) };
+    let how = match manager {
+        "homebrew" => "brew upgrade herdr-core",
+        "nix" => "update it in your Nix configuration",
+        "mise" => "mise upgrade herdr-core",
+        _ => {
+            return Err(RpcError::new(
+                "refused",
+                format!("{} isn't writable by you", dest.parent().unwrap().display()),
+                "update herdr-core the way it was installed (package manager, or sudo)",
+            ));
+        }
+    };
+    Err(RpcError::new("refused", format!("{} belongs to {manager}", dest.display()), how))
+}
+
 /// Swaps the binary this hc runs from for `from`, then restarts the core
 /// the planned way: every terminal keeps running. One swap path, for people
 /// and for apps that bundle hc.
@@ -79,7 +103,7 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
     let source = crate::platform::update_source(from);
     let from = source.as_path();
     let refused = |why: String, hint: &str| RpcError::new("refused", why, hint);
-    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| RpcError::internal(e.to_string()))?;
+    let exe = this_exe()?;
     let from_canon = from.canonicalize().ok();
     let (dest, dest_version) = if from_canon.as_deref() == Some(exe.as_path()) {
         let (path, version) = find_installed_other_than(paths, &exe).ok_or_else(|| {
@@ -92,21 +116,8 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
     } else {
         (exe.clone(), None)
     };
+    refuse_managed(&dest)?;
     let shown = dest.display().to_string();
-    if let Some(manager) = client::installed_by_path(&dest) {
-        let how = match manager {
-            "homebrew" => "brew upgrade herdr-core",
-            "nix" => "update it in your Nix configuration",
-            "mise" => "mise upgrade herdr-core",
-            _ => {
-                return Err(refused(
-                    format!("{} isn't writable by you", dest.parent().unwrap().display()),
-                    "update herdr-core the way it was installed (package manager, or sudo)",
-                ));
-            }
-        };
-        return Err(refused(format!("{shown} belongs to {manager}"), how));
-    }
     let was = dest_version.unwrap_or_else(|| format!("hc {}", env!("CARGO_PKG_VERSION")));
     let now = version_of(from).ok_or_else(|| refused(format!("{} is not a working hc", from.display()), ""))?;
     if older(&now, &was) && !force {
