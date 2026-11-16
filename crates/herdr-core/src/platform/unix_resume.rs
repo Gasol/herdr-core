@@ -96,6 +96,32 @@ pub(crate) fn resume_process(pid: u32) -> ProcessState {
     })
 }
 
+#[cfg(target_os = "freebsd")]
+pub(crate) fn resume_process(pid: u32) -> ProcessState {
+    let Ok(raw_pid) = i32::try_from(pid) else { return ProcessState::Unknown };
+    let info = crate::foreground::kern_proc(libc::KERN_PROC_PID, raw_pid)
+        .and_then(|bytes| crate::foreground::leading::<libc::kinfo_proc>(&bytes));
+    let Some(info) = info else {
+        // The sysctl does not say why it failed: kill(0) tells a gone process from a hidden one.
+        return if unsafe { libc::kill(raw_pid, 0) } != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            ProcessState::Gone
+        } else {
+            ProcessState::Unknown
+        };
+    };
+    if info.ki_stat == libc::SZOMB {
+        return ProcessState::Gone;
+    }
+    let start = info.ki_start.tv_sec as u64 * 1_000_000 + info.ki_start.tv_usec as u64;
+    ProcessState::Alive(ResumeProcess {
+        identity: Identity { pid, start },
+        parent: info.ki_ppid as u32,
+        user: info.ki_uid.to_string(),
+    })
+}
+
 pub(crate) fn resume_shell(shell: &[String], helper: &Path, file: &Path, first: bool) -> Option<Vec<String>> {
     let exe = shell.first()?;
     let name = Path::new(exe).file_name()?.to_str()?;
